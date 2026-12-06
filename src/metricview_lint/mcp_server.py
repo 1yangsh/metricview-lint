@@ -34,15 +34,19 @@ def _server():
         """Lint a metric view definition.
 
         Args:
-            definition: The metric view YAML body, or a full SQL script containing
-                `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$ ... $$`.
+            definition: The metric view YAML body, a full SQL script containing
+                `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$ ... $$`, or a
+                dbt-databricks model with `{{ config(materialized='metric_view') }}`.
 
         Returns:
             A list of diagnostics (code, severity, message, line, path). Empty means clean.
         """
-        from .loader import extract_from_sql
+        from .loader import extract_from_dbt_model, extract_from_sql, is_dbt_metric_view
 
-        snippets = extract_from_sql(definition)
+        if is_dbt_metric_view(definition):
+            snippets = [extract_from_dbt_model(definition)]
+        else:
+            snippets = extract_from_sql(definition)
         if not snippets:
             return [d.to_dict() for d in lint_text(definition)]
         out = []

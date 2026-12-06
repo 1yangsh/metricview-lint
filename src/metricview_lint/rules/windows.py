@@ -131,7 +131,15 @@ def window_offset(doc: Document) -> Finding:
             continue
         off = w["offset"]
         text = str(off).strip() if isinstance(off, (str, int)) and not isinstance(off, bool) else ""
-        if not _OFFSET.match(" ".join(text.split())):
+        signed = re.match(r"^[-+]\s*([A-Za-z_]\w*)", text)
+        if signed and signed.group(1).lower() not in _KEYWORDS:
+            yield (
+                f"measure '{name}': offset {off!r} puts a sign before parameter "
+                f"'{signed.group(1)}'; the sign must be part of the parameter's value "
+                "(pass -12, not 12)",
+                (*p, "offset"),
+            )
+        elif not _OFFSET.match(" ".join(text.split())):
             yield (
                 f"measure '{name}': invalid offset {off!r}; expected e.g. '-12 month', '-1 day' or -1",
                 (*p, "offset"),

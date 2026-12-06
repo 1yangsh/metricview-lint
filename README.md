@@ -22,14 +22,57 @@ uvx metricview-lint path/to/metric_views     # run without installing
 pip install metricview-lint                   # or install it
 ```
 
-It reads `.yaml` / `.yml` metric view bodies and `.sql` files containing `CREATE VIEW ... WITH METRICS` or `ALTER VIEW ... AS $$`. Line numbers always point into the original file. YAML files without a top-level `source`, `fields` or `measures` key are skipped, so you can point it at a whole repo.
+It reads `.yaml` / `.yml` metric view bodies, `.sql` files containing `CREATE VIEW ... WITH METRICS` or `ALTER VIEW ... AS $$`, and [dbt-databricks](#dbt-models) models with `materialized='metric_view'`. Line numbers always point into the original file. YAML files without a top-level `source`, `fields` or `measures` key are skipped, so you can point it at a whole repo.
 
 ```text
-metricview-lint [PATH ...] [--format text|json|github] [--disable MV201,MV303]
-                [--warnings-as-errors] [--all-yaml] [--list-rules] [--mcp]
+metricview-lint [PATH ...] [--format text|json|github|sarif] [--disable MV201,MV303]
+                [--warnings-as-errors] [--all-yaml] [--no-config] [--list-rules] [--mcp]
 ```
 
 It exits with 1 if there are errors (or warnings, with `--warnings-as-errors`), and 0 otherwise.
+
+## Configuration
+
+Settings in `pyproject.toml` apply to every run from that directory or below (`--no-config` ignores them). Codes in `disable` are added to `--disable`.
+
+```toml
+[tool.metricview-lint]
+disable = ["MV201"]
+warnings-as-errors = true
+all-yaml = false
+```
+
+To silence one finding, put a comment in the YAML:
+
+```yaml
+measures:
+  - name: p90_latency
+    expr: my_udaf(latency)  # metricview-lint: disable=MV302
+  # metricview-lint: disable-next-line=MV306
+  - name: total
+    expr: SUM(revenue)
+```
+
+`# metricview-lint: disable=MV302` at the end of a line silences that line; on a line of its own it silences the next line. `# metricview-lint: disable-file=MV201` anywhere silences the whole definition. Leave out `=CODES` to silence every rule.
+
+## dbt models
+
+[dbt-databricks](https://github.com/databricks/dbt-databricks) 1.12+ builds metric views from models like this, and metricview-lint lints them in place:
+
+```sql
+{{ config(materialized='metric_view') }}
+
+version: 1.1
+source: {{ ref('orders') }}
+fields:
+  - name: order_date
+    expr: order_date
+measures:
+  - name: revenue
+    expr: SUM(amount)
+```
+
+Jinja isn't rendered: `{{ ref(...) }}` and other expressions are treated as a placeholder name, and `{% ... %}` blocks are ignored. Other `.sql` models are skipped, so you can point it at your `models/` directory.
 
 ## Use it from Claude Code (MCP)
 
@@ -47,6 +90,8 @@ Tools exposed:
 
 The same command works in any MCP client (Claude Desktop, Cursor, ...).
 
+`lint_metric_view` also accepts a dbt-databricks metric view model.
+
 ## Editor autocompletion (JSON Schema)
 
 Name your files `*.metric_view.yaml` (or `*.metric-view.yaml`). VS Code (with the Red Hat YAML extension), JetBrains IDEs and Neovim then pick up the schema from [SchemaStore](https://www.schemastore.org) and give you key completion, hover docs and type checks while you type. For any other file name, add this first line:
@@ -62,7 +107,7 @@ The schema is lenient on purpose: it helps you write the file, and `metricview-l
 ```yaml
 repos:
   - repo: https://github.com/1yangsh/metricview-lint
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: metricview-lint
 ```
@@ -73,10 +118,19 @@ This annotates the pull request diff at the offending lines.
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: 1yangsh/metricview-lint@v0.1.0
+- uses: 1yangsh/metricview-lint@v0.2.0
   with:
     paths: metric_views/
     args: --warnings-as-errors
+```
+
+To show findings in the repository's Security tab instead, write SARIF and upload it:
+
+```yaml
+- run: uvx metricview-lint --format sarif metric_views/ > metricview-lint.sarif || true
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: metricview-lint.sarif
 ```
 
 ## Rules
@@ -127,7 +181,8 @@ Errors are things Databricks rejects, or that silently compute the wrong number.
 | `MV702` | error | materialized view entries need a valid name and type |
 | `MV703` | error | materialized views must reference existing fields and measures |
 | `MV704` | error | materialization is incompatible with this definition |
-| `MV801` | error | parameters need `name` and `data_type`; defaults come last |
+| `MV801` | error | parameters need `name` and `data_type`; defaults come last and can't reference other parameters |
+| `MV802` | warning | parameter is declared but never used |
 
 The rules follow the [metric view YAML reference](https://docs.databricks.com/aws/en/uc-semantics/metric-views/yaml-reference) for spec versions `0.1` and `1.1`, including joins (`many_to_one` / `one_to_many`, snowflake nesting), window measures, semantic metadata (`display_name`, `format`, `synonyms`), parameters and materialization. Every example in the Databricks docs lints clean, apart from intentional fragments.
 

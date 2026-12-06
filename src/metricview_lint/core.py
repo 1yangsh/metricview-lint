@@ -8,7 +8,15 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path as FsPath
 
-from .loader import Document, LoadError, Path, extract_from_sql, load_yaml
+from .loader import (
+    Document,
+    LoadError,
+    Path,
+    extract_from_dbt_model,
+    extract_from_sql,
+    is_dbt_metric_view,
+    load_yaml,
+)
 
 
 class Severity(str, enum.Enum):
@@ -179,14 +187,18 @@ def lint_file(
     *,
     skip_non_metric_views: bool = False,
 ) -> list[Diagnostic]:
-    """Lint a `.yaml`/`.yml` metric view or every metric view inside a `.sql` file."""
+    """Lint a `.yaml`/`.yml` metric view, every metric view inside a `.sql` file,
+    or a dbt-databricks model with `materialized='metric_view'`."""
     p = FsPath(path)
     text = p.read_text(encoding="utf-8")
     if skip_non_metric_views and p.suffix.lower() != ".sql" and not looks_like_metric_view(text):
         return []
     if p.suffix.lower() == ".sql":
         diags: list[Diagnostic] = []
-        for snippet in extract_from_sql(text):
+        snippets = (
+            [extract_from_dbt_model(text)] if is_dbt_metric_view(text) else extract_from_sql(text)
+        )
+        for snippet in snippets:
             diags += lint_text(snippet.text, line_offset=snippet.line_offset, disabled=disabled)
     else:
         diags = lint_text(text, disabled=disabled)

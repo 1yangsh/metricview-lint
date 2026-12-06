@@ -9,7 +9,7 @@ from typing import Any
 from ..core import Severity, rule
 from ..loader import Document, Path
 from ..model import fields, is_materialized, joins, measures, root
-from ..sql import INVOKER_DEPENDENT, function_calls
+from ..sql import INVOKER_DEPENDENT, function_calls, strip_literals
 
 E, W = Severity.ERROR, Severity.WARNING
 Finding = Iterator[tuple[str, Path]]
@@ -79,6 +79,12 @@ def mat_entries(doc: Document) -> Finding:
             yield "use 'dimensions' (not 'fields') inside materialized_views", (*p, "fields")
         if "cluster_by" in e and "partition_by" in e:
             yield "cluster_by and partition_by can't be combined", (*p, "partition_by")
+        cb = e.get("cluster_by")
+        if isinstance(cb, dict) and "cols" in cb and "auto" in cb:
+            yield (
+                "cluster_by takes either 'cols' or 'auto: true', not both",
+                (*p, "cluster_by"),
+            )
         rp = e.get("refresh_policy")
         if rp is not None and " ".join(str(rp).lower().split()) not in _REFRESH:
             yield (
@@ -158,6 +164,11 @@ def parameters(doc: Document) -> Finding:
         return
     seen: set[str] = set()
     saw_default = False
+    declared = {
+        prm["name"].lower()
+        for prm in seq
+        if isinstance(prm, dict) and isinstance(prm.get("name"), str)
+    }
     for i, prm in enumerate(seq):
         if not isinstance(prm, dict):
             continue
@@ -176,9 +187,62 @@ def parameters(doc: Document) -> Finding:
             d = prm["default"]
             if isinstance(d, str) and re.search(r"\bselect\b", d, re.I):
                 yield f"parameter '{n}' default can't contain a subquery", (*p, "default")
+            elif isinstance(d, str):
+                own = n.lower() if isinstance(n, str) else ""
+                refs = sorted(
+                    {t for t in _identifiers(d) if t.lower() in declared and t.lower() != own}
+                )
+                if refs:
+                    yield (
+                        f"parameter '{n}' default can't reference another parameter "
+                        f"({', '.join(refs)})",
+                        (*p, "default"),
+                    )
         elif saw_default:
             yield (
                 f"parameter '{n or '?'}' has no default but an earlier parameter does; "
                 "parameters with defaults must come last",
                 p,
+            )
+
+
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+# Keys whose values are labels or metadata, never SQL that could use a parameter.
+_NOT_SQL = {"name", "comment", "display_name", "synonyms", "format", "data_type", "type"}
+
+
+def _identifiers(sql: str) -> set[str]:
+    return set(_IDENT.findall(strip_literals(sql)))
+
+
+def _sql_strings(node: Any, key: str | None = None) -> Iterator[str]:
+    if key in _NOT_SQL:
+        return
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            yield from _sql_strings(v, k if isinstance(k, str) else None)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _sql_strings(v, key)
+
+
+@rule("MV802", W, "parameter is declared but never used")
+def unused_parameters(doc: Document) -> Finding:
+    r = root(doc)
+    seq = r.get("parameters")
+    if not isinstance(seq, list):
+        return
+    used: set[str] = set()
+    for k, v in r.items():
+        if k not in ("parameters", "materialization"):
+            used |= {t.lower() for s in _sql_strings(v, k) for t in _identifiers(s)}
+    for i, prm in enumerate(seq):
+        n = prm.get("name") if isinstance(prm, dict) else None
+        if isinstance(n, str) and n.strip() and n.lower() not in used:
+            yield (
+                f"parameter '{n}' is never used; reference it by name in source, filter, "
+                "an expr or a window range/offset, or remove it",
+                ("parameters", i, "name"),
             )

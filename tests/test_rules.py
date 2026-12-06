@@ -344,3 +344,59 @@ def test_examples_report_exactly_the_annotated_mistakes():
         if "#" in line
     )
     assert sorted(d.code for d in lint_file(bad)) == expected
+
+
+PARAMS = MINIMAL + "parameters:\n  - {name: rate, data_type: DOUBLE, default: 0.1}\n"
+
+
+def test_unused_parameter_warns():
+    assert "MV802" in codes(PARAMS + "measures:\n  - {name: n, expr: SUM(x)}\n")
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "measures:\n  - {name: n, expr: SUM(x * (1 - rate))}\n",
+        "filter: discount < rate\nmeasures:\n  - {name: n, expr: SUM(x)}\n",
+    ],
+)
+def test_used_parameter_is_quiet(where: str):
+    assert "MV802" not in codes(PARAMS + where)
+
+
+def test_parameter_name_in_a_string_literal_is_not_a_use():
+    text = PARAMS + "measures:\n  - {name: n, expr: \"SUM(x) FILTER (WHERE kind = 'rate')\"}\n"
+    assert "MV802" in codes(text)
+
+
+def test_parameter_default_cannot_reference_another_parameter():
+    text = (
+        MINIMAL
+        + "parameters:\n  - {name: a, data_type: INT, default: 1}\n"
+        + "  - {name: b, data_type: INT, default: a + 1}\n"
+        + "measures:\n  - {name: n, expr: SUM(x * a * b)}\n"
+    )
+    diags = [d for d in lint_text(text) if d.code == "MV801"]
+    assert len(diags) == 1 and "another parameter (a)" in diags[0].message
+
+
+def test_signed_parameter_offset_gets_a_specific_hint():
+    text = (
+        MINIMAL
+        + "parameters:\n  - {name: back, data_type: INT, default: -1}\n"
+        + "fields:\n  - {name: d, expr: d}\n"
+        + "measures:\n  - name: n\n    expr: SUM(x)\n    window:\n"
+        + "      - {order: d, range: current, offset: -back}\n"
+    )
+    diags = [d for d in lint_text(text) if d.code == "MV505"]
+    assert len(diags) == 1 and "sign must be part of the parameter's value" in diags[0].message
+
+
+def test_cluster_by_cols_and_auto_together():
+    text = (
+        MINIMAL
+        + "fields:\n  - {name: d, expr: d}\nmeasures:\n  - {name: n, expr: SUM(x)}\n"
+        + "materialization:\n  mode: relaxed\n  materialized_views:\n"
+        + "    - {name: b, type: aggregated, dimensions: [d], cluster_by: {cols: [d], auto: true}}\n"
+    )
+    assert "MV702" in codes(text)

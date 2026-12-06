@@ -118,3 +118,49 @@ def extract_from_sql(sql: str) -> list[Snippet]:
         start = match.start("body")
         snippets.append(Snippet(match.group("body"), sql.count("\n", 0, start)))
     return snippets
+
+
+# dbt-databricks models: `{{ config(materialized='metric_view') }}` followed by
+# the metric view YAML. https://github.com/databricks/dbt-databricks (1.12+)
+_DBT_METRIC_VIEW = re.compile(
+    r"\{\{-?\s*config\s*\((?:(?!\}\}).)*?materialized\s*=\s*['\"]metric_view['\"]",
+    re.DOTALL,
+)
+_JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.DOTALL)
+_DBT_CONFIG = re.compile(r"^\{\{-?\s*config\s*\(")
+# dbt-databricks wraps backtick identifiers on `source:` lines in quotes
+# before sending the YAML (SqlUtils.yaml_quote_backtick_values, #1361).
+_DBT_SOURCE_BACKTICKS = re.compile(
+    r"^(?P<before> *source *: +)(?P<value>`[^`\n]+`(?:\.`[^`\n]+`)*)(?P<after> *(?:#[^\n]*)?)$",
+    re.MULTILINE,
+)
+# Stands in for a rendered `{{ ref(...) }}` / `{{ var(...) }}`: a plain identifier
+# is valid both as a YAML scalar and inside a SQL expression.
+DBT_PLACEHOLDER = "__dbt_jinja__"
+
+
+def is_dbt_metric_view(text: str) -> bool:
+    return bool(_DBT_METRIC_VIEW.search(text))
+
+
+def extract_from_dbt_model(text: str) -> Snippet:
+    """Turn a dbt metric_view model into lintable YAML, keeping line numbers.
+
+    Jinja is not rendered: `{{ ... }}` expressions become a placeholder
+    identifier, and `config()`, `{% ... %}` tags and `{# ... #}` comments are
+    blanked out (their newlines are kept).
+    """
+
+    def mask(m: re.Match[str]) -> str:
+        s = m.group(0)
+        newlines = s.count("\n")
+        if s.startswith("{{") and not newlines and not _DBT_CONFIG.match(s):
+            return DBT_PLACEHOLDER
+        return "\n" * newlines
+
+    body = _JINJA.sub(mask, text)
+    stripped = body.rstrip()
+    if stripped.endswith(";"):  # dbt-databricks drops one trailing semicolon
+        body = stripped[:-1] + body[len(stripped) :]
+    body = _DBT_SOURCE_BACKTICKS.sub(r'\g<before>"\g<value>"\g<after>', body)
+    return Snippet(body, 0)

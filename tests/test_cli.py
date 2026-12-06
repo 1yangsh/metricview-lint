@@ -120,3 +120,46 @@ def test_sarif_output(tmp_path, capsys):
     res = run["results"][0]
     assert res["ruleId"] == "MV302" and res["level"] == "error"
     assert res["locations"][0]["physicalLocation"]["region"]["startLine"] == 5
+
+
+DBT_MODEL = """\
+{{ config(
+    materialized='metric_view',
+    databricks_tags={'team': 'finance'},
+) }}
+
+{# order metrics #}
+version: 0.1
+source: {{ ref('orders') }}
+dimensions:
+  - name: order_date
+    expr: order_date
+measures:
+  - name: revenue
+    expr: amount
+"""
+
+
+def test_dbt_metric_view_model(tmp_path, capsys):
+    f = tmp_path / "orders_mv.sql"
+    f.write_text(DBT_MODEL)
+    assert main([str(f), "--no-config"]) == 1
+    out = capsys.readouterr().out
+    assert f"{f}:14: error MV302" in out
+    assert "MV000" not in out
+
+
+def test_dbt_model_backtick_source_and_semicolon(tmp_path):
+    f = tmp_path / "orders_mv.sql"
+    f.write_text(
+        '{{ config(materialized="metric_view") }}\n'
+        "version: 1.1\nsource: `main`.`shop`.`orders`\n"
+        "measures:\n  - name: n\n    expr: COUNT(1)\n;\n"
+    )
+    assert main([str(f), "--no-config"]) == 0
+
+
+def test_other_dbt_models_are_ignored(tmp_path):
+    f = tmp_path / "stg.sql"
+    f.write_text("{{ config(materialized='view') }}\nselect * from {{ ref('raw') }}\n")
+    assert main([str(f), "--no-config"]) == 0
