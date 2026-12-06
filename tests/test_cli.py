@@ -59,3 +59,64 @@ def test_unrelated_yaml_is_skipped(tmp_path, capsys):
     (tmp_path / "ci.yml").write_text("on: push\njobs:\n  build: {runs-on: ubuntu-latest}\n")
     assert main([str(tmp_path)]) == 0
     assert main([str(tmp_path), "--all-yaml"]) == 1
+
+
+BAD_MEASURE = "version: 1.1\nsource: t\nmeasures:\n  - name: m\n    expr: amount{comment}\n"
+
+
+def test_inline_disable_on_the_line(tmp_path, capsys):
+    f = tmp_path / "a.yaml"
+    f.write_text(BAD_MEASURE.format(comment="  # metricview-lint: disable=MV302"))
+    assert main([str(f), "--no-config"]) == 0
+
+
+def test_inline_disable_on_its_own_line_covers_the_next(tmp_path):
+    f = tmp_path / "a.yaml"
+    f.write_text(
+        "version: 1.1\nsource: t\nmeasures:\n  - name: m\n"
+        "    # metricview-lint: disable-next-line=MV302\n    expr: amount\n"
+    )
+    assert main([str(f), "--no-config"]) == 0
+
+
+def test_inline_disable_other_code_does_not_silence(tmp_path, capsys):
+    f = tmp_path / "a.yaml"
+    f.write_text(BAD_MEASURE.format(comment="  # metricview-lint: disable=MV106"))
+    assert main([str(f), "--no-config"]) == 1
+    assert "MV302" in capsys.readouterr().out
+
+
+def test_disable_file_without_codes(tmp_path):
+    f = tmp_path / "a.yaml"
+    f.write_text("# metricview-lint: disable-file\n" + BAD_MEASURE.format(comment=""))
+    assert main([str(f), "--no-config"]) == 0
+
+
+def test_inline_disable_inside_sql_maps_to_file_lines(tmp_path):
+    f = tmp_path / "kpis.sql"
+    f.write_text(SQL.replace("expr: amount", "expr: amount  # metricview-lint: disable=MV302"))
+    assert main([str(f), "--no-config"]) == 0
+
+
+def test_pyproject_config(tmp_path, monkeypatch, capsys):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.metricview-lint]\ndisable = ["MV302"]\nwarnings-as-errors = true\n'
+    )
+    f = tmp_path / "a.yaml"
+    f.write_text(BAD_MEASURE.format(comment=""))
+    monkeypatch.chdir(tmp_path)
+    assert main([str(f)]) == 0
+    assert main([str(f), "--no-config"]) == 1
+
+
+def test_sarif_output(tmp_path, capsys):
+    f = tmp_path / "a.yaml"
+    f.write_text(BAD_MEASURE.format(comment=""))
+    assert main([str(f), "--format", "sarif", "--no-config"]) == 1
+    sarif = json.loads(capsys.readouterr().out)
+    run = sarif["runs"][0]
+    assert sarif["version"] == "2.1.0"
+    assert [r["id"] for r in run["tool"]["driver"]["rules"]] == ["MV302"]
+    res = run["results"][0]
+    assert res["ruleId"] == "MV302" and res["level"] == "error"
+    assert res["locations"][0]["physicalLocation"]["region"]["startLine"] == 5
